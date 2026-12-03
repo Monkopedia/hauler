@@ -3,7 +3,10 @@
 All notable changes to `hauler` are documented here. This project adheres to
 [semantic versioning](https://semver.org/).
 
-## Unreleased
+## 0.4.3
+
+The first release published through the reworked signing path (#76). It also
+adds one public API, `Garage.droppedBoxes` (#45), which is additive.
 
 ### Fixed
 
@@ -34,6 +37,15 @@ All notable changes to `hauler` are documented here. This project adheres to
 
 - `Garage.deliveries` is hot with `replay = 0`: a box emitted while nothing is
   collecting is delivered to no one, and is not counted as dropped (#45).
+
+### Tooling
+
+- The release workflow no longer passes the Maven Central credentials or the GPG
+  passphrase as `-P` arguments on the gradle command line, where they sat in the
+  runner's process list for the whole build. The Central username and token are
+  `ORG_GRADLE_PROJECT_*` environment variables. The passphrase is written as
+  `\uXXXX` escapes to the user `gradle.properties` (mode 600), and a final
+  `if: always()` step deletes it (#76).
 
 ## 0.4.2
 
