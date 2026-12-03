@@ -23,14 +23,25 @@ jobs:
           cat <(echo -e "${{ secrets.OSSRH_GPG_SECRET_KEY }}") | gpg --batch --import
           gpg --list-secret-keys --keyid-format LONG
 
-      # Credentials go in as ORG_GRADLE_PROJECT_* environment variables, which
-      # Gradle reads as project properties. Passed as -P arguments they were
-      # interpolated into the shell command line: visible in the process list
-      # for the length of the build, and unquoted, so a secret containing a
-      # shell metacharacter would break or alter the command.
+      # No credential goes on a command line: as -P arguments they sat in the
+      # process list for the whole build, unquoted. The Central username and
+      # token are ORG_GRADLE_PROJECT_* environment variables, which Gradle reads
+      # as project properties. The GPG passphrase cannot go the same way: its
+      # property name contains dots, and gradlew is a #!/bin/sh script; where sh
+      # is dash, variables with dots in their names are dropped before java
+      # starts, so the passphrase would silently be missing at signing time.
+      # It goes into the user gradle.properties instead. printf is a builtin
+      # (no argv), and sed doubles backslashes because .properties treats them
+      # as escapes. Values are read as ISO-8859-1, so a non-ASCII passphrase
+      # would be mangled.
       - name: Publish
         env:
           ORG_GRADLE_PROJECT_mavenCentralUsername: ${{ secrets.OSSRH_USERNAME }}
           ORG_GRADLE_PROJECT_mavenCentralPassword: ${{ secrets.OSSRH_TOKEN }}
-          ORG_GRADLE_PROJECT_signing.gnupg.passphrase: ${{ secrets.OSSRH_GPG_SECRET_KEY_PASSWORD }}
-        run: ./gradlew publish
+          GPG_PASSPHRASE: ${{ secrets.OSSRH_GPG_SECRET_KEY_PASSWORD }}
+        run: |
+          props="${GRADLE_USER_HOME:-$HOME/.gradle}/gradle.properties"
+          mkdir -p "$(dirname "$props")"
+          umask 077
+          { printf 'signing.gnupg.passphrase='; printf '%s' "$GPG_PASSPHRASE" | sed 's/\\/\\\\/g'; printf '\n'; } >> "$props"
+          ./gradlew publish
