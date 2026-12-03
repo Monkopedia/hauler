@@ -30,10 +30,12 @@ jobs:
       # property name contains dots, and gradlew is a #!/bin/sh script; where sh
       # is dash, variables with dots in their names are dropped before java
       # starts, so the passphrase would silently be missing at signing time.
-      # It goes into the user gradle.properties instead. printf is a builtin
-      # (no argv), and sed doubles backslashes because .properties treats them
-      # as escapes. Values are read as ISO-8859-1, so a non-ASCII passphrase
-      # would be mangled.
+      # It goes into the user gradle.properties instead, written as \uXXXX
+      # escapes so .properties parsing cannot alter it (backslashes, leading
+      # whitespace, non-ASCII and newlines all round-trip). printf is a builtin
+      # and perl reads the secret on stdin, so it is never in any argv. The
+      # leading \n keeps the key off the end of an unterminated last line, and
+      # chmod covers a file that already existed (umask only affects new ones).
       - name: Publish
         env:
           ORG_GRADLE_PROJECT_mavenCentralUsername: ${{ secrets.OSSRH_USERNAME }}
@@ -43,5 +45,17 @@ jobs:
           props="${GRADLE_USER_HOME:-$HOME/.gradle}/gradle.properties"
           mkdir -p "$(dirname "$props")"
           umask 077
-          { printf 'signing.gnupg.passphrase='; printf '%s' "$GPG_PASSPHRASE" | sed 's/\\/\\\\/g'; printf '\n'; } >> "$props"
+          { printf '\nsigning.gnupg.passphrase='; printf '%s' "$GPG_PASSPHRASE" | perl -CI -0777 -ne 'use Encode; print map { sprintf "\\u%04x", $_ } unpack "n*", encode("UTF-16BE", $_)'; printf '\n'; } >> "$props"
+          chmod 600 "$props"
           ./gradlew publish
+
+      # Take the passphrase back off disk whether or not Publish succeeded, so
+      # no later step (including any third-party action) can read it.
+      - name: Remove signing passphrase
+        if: always()
+        run: |
+          props="${GRADLE_USER_HOME:-$HOME/.gradle}/gradle.properties"
+          if [ -f "$props" ]; then
+            sed -i.bak '/^signing\.gnupg\.passphrase=/d' "$props"
+            rm -f "$props.bak"
+          fi
