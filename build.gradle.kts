@@ -84,10 +84,9 @@ subprojects {
             includes(listOf("**/*.kt"))
             strictCheck = true
             mapping("kt", "SLASHSTAR_STYLE")
-            ext["year"] =
-                java.util.Calendar
-                    .getInstance()
-                    .get(java.util.Calendar.YEAR)
+            // Fixed on purpose: with strictCheck, the current year would fail every
+            // existing header each January 1. Must match the headers in the sources.
+            ext["year"] = 2026
             ext["name"] = "Jason Monk"
             ext["email"] = "monkopedia@gmail.com"
         }
