@@ -16,8 +16,8 @@
 package com.monkopedia.hauler
 
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
-import kotlinx.coroutines.cancel
 import kotlinx.coroutines.flow.catch
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
@@ -28,12 +28,14 @@ internal class CustomerPickupImpl(
     private val deliveryRates: DeliveryRates,
     parentScope: CoroutineScope,
 ) : CustomerPickup {
-    private val scope = CoroutineScope(parentScope.coroutineContext + SupervisorJob())
+    // A child of parentScope's job, so closing the Warehouse stops the collector (#66); a supervisor,
+    // so a collector that fails does not cancel parentScope or the other pickups on it.
+    private val job = SupervisorJob(parentScope.coroutineContext[Job])
     private val lock = Mutex()
     private val circBuffer = CircularBuffer<Box>(maxOf(deliveryRates.defaultBoxRetention, deliveryRates.defaultPaletteSize))
 
     init {
-        scope.launch {
+        CoroutineScope(parentScope.coroutineContext + job).launch {
             deliveries
                 .catch { deliveryRates.onDeliveryError(it) }
                 .collect { box ->
@@ -42,6 +44,9 @@ internal class CustomerPickupImpl(
                     }
                 }
         }
+        // Finish along with the collector, so a dump pickup nobody closes does not stay attached to
+        // parentScope after its replay ends.
+        job.complete()
     }
 
     override suspend fun get(maxEntries: Int): Palette {
@@ -65,7 +70,7 @@ internal class CustomerPickupImpl(
         try {
             super.close()
         } finally {
-            scope.cancel()
+            job.cancel()
         }
     }
 }

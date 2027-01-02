@@ -32,6 +32,11 @@ All notable changes to `hauler` are documented here. This project adheres to
   No signature change.
 - `DropBox.attach` / `forwardTo(DropBox, …)` on an already-cancelled scope no
   longer hangs waiting for a collector that never starts (#65).
+- A `CustomerPickup` now stops when its `Warehouse` closes, or when the scope passed
+  to `deliveries(...)` is cancelled. Its collector used to keep running until the
+  pickup itself was closed (#66). Boxes it had already buffered can still be read
+  with `get`; boxes it had not collected yet are lost, and a pickup requested after
+  the close stays empty.
 
 ## 0.4.3
 
