@@ -127,21 +127,68 @@ class WarehouseTest {
             }
         }
 
+    private suspend fun CustomerPickup.messages(): List<String> = get().unpack().map { it.message }
+
+    /**
+     * Two pickups on one Warehouse: log a box, run [close], log another. Returns what the first
+     * pickup collected after [close], and the second pickup for the caller to check.
+     */
+    private suspend fun collectedAfter(close: suspend (Warehouse, CustomerPickup) -> Unit): Pair<List<String>, CustomerPickup> {
+        val warehouse = Warehouse(DeliveryRates())
+        val dropBox = warehouse.requestPickup()
+        val service = warehouse.deliveries()
+        val pickup = service.recurringCustomerPickup()
+        val sibling = service.recurringCustomerPickup()
+        dropBox.log(box(message = "before"))
+        awaitCondition("the pickup to collect a box") { pickup.messages() == listOf("before") }
+        awaitCondition("the sibling to collect a box") { sibling.messages() == listOf("before") }
+
+        close(warehouse, pickup)
+        dropBox.log(box(message = "after"))
+        delay(100) // time for a collector that wrongly survived to buffer the box
+        return pickup.messages() to sibling
+    }
+
+    // #66: a pickup's collector used to outlive its Warehouse.
     @Test
-    fun close_preventsNewPickups() =
+    fun close_stopsEveryPickup() =
         runTest {
-            val warehouse = Warehouse(DeliveryRates())
-            warehouse.close()
-            // After close, the internal scope is cancelled.
-            // Requesting new pickups should fail since the scope is cancelled.
-            val caught = runCatching { warehouse.requestPickup() }
-            // DropBox creation itself may succeed (it's just object creation),
-            // but emitting through it should fail because the scope is cancelled.
-            if (caught.isSuccess) {
-                val dropBox = caught.getOrThrow()
-                // Emitting after close should either throw or silently drop
-                runCatching { dropBox.log(box(message = "after close")) }
-                // We don't mandate the exact failure mode, just verify close() ran
+            withContext(Dispatchers.Default) {
+                val (after, sibling) = collectedAfter { warehouse, _ -> warehouse.close() }
+                assertEquals(emptyList(), after, "collected after Warehouse.close()")
+                assertEquals(emptyList(), sibling.messages(), "collected by the sibling after Warehouse.close()")
+            }
+        }
+
+    // Control for close_stopsEveryPickup: closing one pickup stops that one only.
+    @Test
+    fun closingAPickup_stopsOnlyThatPickup() =
+        runTest {
+            withContext(Dispatchers.Default) {
+                val (after, sibling) = collectedAfter { _, pickup -> pickup.close() }
+                assertEquals(emptyList(), after, "collected after CustomerPickup.close()")
+                awaitCondition("the sibling to keep collecting") { sibling.messages() == listOf("after") }
+                sibling.close()
+            }
+        }
+
+    // close() stops pickups, not the Warehouse's flow: a DropBox still logs and the replay still
+    // dumps, but a CustomerPickup requested now is handed out and never collects anything (#38).
+    @Test
+    fun close_leavesNewPickupsEmpty() =
+        runTest {
+            withContext(Dispatchers.Default) {
+                val warehouse = Warehouse(DeliveryRates())
+                warehouse.close()
+                warehouse.requestPickup().log(box(message = "after close"))
+
+                val service = warehouse.deliveries()
+                assertEquals(listOf("after close"), service.dumpDeliveries().toList().map { it.message })
+                val recurring = service.recurringCustomerPickup()
+                val dump = service.dumpCustomerPickup()
+                delay(100) // time for a collector that wrongly started to buffer the replay
+                assertEquals(emptyList(), recurring.messages(), "recurring pickup requested after close()")
+                assertEquals(emptyList(), dump.messages(), "dump pickup requested after close()")
             }
         }
 }

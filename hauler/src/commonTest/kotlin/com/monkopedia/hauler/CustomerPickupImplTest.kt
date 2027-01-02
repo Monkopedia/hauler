@@ -15,8 +15,14 @@
  */
 package com.monkopedia.hauler
 
+import kotlinx.coroutines.CoroutineExceptionHandler
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.cancel
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableSharedFlow
+import kotlinx.coroutines.flow.flow
+import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.test.TestScope
 import kotlinx.coroutines.test.runCurrent
 import kotlinx.coroutines.test.runTest
@@ -273,5 +279,59 @@ class CustomerPickupImplTest {
             assertEquals(0, pickup.get(maxEntries = 0).unpack().size, "boxes returned by get(0)")
             assertEquals((0 until 50).map { "box$it" }, pickup.get(maxEntries = 100).unpack().map { it.message })
             pickup.close()
+        }
+
+    // #66: cancelling the parent stops collection, but what was already buffered can still be polled.
+    @Test
+    fun parentCancelled_keepsBufferedBoxes_andCollectsNoMore() =
+        runTest {
+            val parent = CoroutineScope(coroutineContext + Job())
+            val flow = MutableSharedFlow<Box>(replay = 100)
+            val pickup = CustomerPickupImpl(flow, DeliveryRates(onDeliveryError = {}), parent)
+            runCurrent()
+            for (i in 1..3) flow.emit(box(message = "buffered$i"))
+            runCurrent()
+
+            parent.cancel()
+            flow.emit(box(message = "after"))
+            runCurrent()
+
+            assertEquals(listOf("buffered1", "buffered2"), pickup.get(maxEntries = 2).unpack().map { it.message })
+            assertEquals(listOf("buffered3"), pickup.get().unpack().map { it.message })
+            pickup.close()
+        }
+
+    // The parent is a plain Job, which a failing child would cancel if the pickup let it through.
+    @Test
+    fun failingPickup_doesNotCancelItsParentOrSiblings() =
+        runTest {
+            val crashes = mutableListOf<Throwable>()
+            val parentJob = Job()
+            val handler = CoroutineExceptionHandler { _, e -> crashes.add(e) }
+            val parent = CoroutineScope(coroutineContext + parentJob + handler)
+            val flow = MutableSharedFlow<Box>(replay = 100)
+            val sibling = CustomerPickupImpl(flow, DeliveryRates(onDeliveryError = {}), parent)
+            CustomerPickupImpl(flow { error("source boom") }, DeliveryRates(onDeliveryError = { throw it }), parent)
+            runCurrent()
+            assertEquals(listOf<String?>("source boom"), crashes.map { it.message }, "the collector's crash")
+
+            flow.emit(box(message = "later"))
+            runCurrent()
+            assertTrue(parentJob.isActive, "parent still active")
+            assertEquals(listOf("later"), sibling.get().unpack().map { it.message })
+            sibling.close()
+        }
+
+    @Test
+    fun finishedPickup_detachesFromItsParent_withoutClose() =
+        runTest {
+            val parentJob = Job()
+            val parent = CoroutineScope(coroutineContext + parentJob)
+            val source = flowOf(box(message = "dumped"))
+            val pickup = CustomerPickupImpl(source, DeliveryRates(onDeliveryError = {}), parent)
+            assertEquals(1, parentJob.children.count(), "children while collecting")
+            runCurrent()
+            assertEquals(0, parentJob.children.count(), "children after the source completed")
+            assertEquals(listOf("dumped"), pickup.get().unpack().map { it.message })
         }
 }
