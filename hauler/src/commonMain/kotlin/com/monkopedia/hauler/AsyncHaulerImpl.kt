@@ -21,11 +21,16 @@ import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
+import kotlinx.coroutines.yield
 
 /**
- * Launched coroutines can start in any order, so each one delivers the oldest pending [Box]
- * rather than the one it was launched for. [delivering] is held across [Hauler.emit], so a
- * later box cannot overtake one whose emit suspends (#62).
+ * Launched coroutines can start in any order, or be cancelled before they start, so a [Box] is
+ * not tied to the one launched for it: whichever holds [delivering] delivers everything
+ * [pending], oldest first. The lock is held across [Hauler.emit], so a later box cannot overtake
+ * one whose emit suspends (#62).
+ *
+ * If deliveries are cancelled but the scope lives on (`cancelChildren`), the boxes still pending
+ * go out, in order, with the next [emit].
  */
 internal class AsyncHaulerImpl(
     private val hauler: Hauler,
@@ -38,8 +43,25 @@ internal class AsyncHaulerImpl(
         // Nothing launched in a cancelled scope runs, so pending would only grow.
         if (!scope.isActive) return
         pending.trySend(box)
+        launchDelivery()
+    }
+
+    private fun launchDelivery() {
         scope.launch {
-            delivering.withLock { hauler.emit(pending.receive()) }
+            delivering.withLock {
+                while (true) {
+                    val box = pending.tryReceive().getOrNull() ?: break
+                    try {
+                        hauler.emit(box)
+                    } catch (error: Throwable) {
+                        // The failure ends this coroutine, and it may be the only one left.
+                        if (isActive) launchDelivery()
+                        throw error
+                    }
+                    // Stop if cancelled, and don't hog the dispatcher for a whole backlog.
+                    yield()
+                }
+            }
         }
     }
 }

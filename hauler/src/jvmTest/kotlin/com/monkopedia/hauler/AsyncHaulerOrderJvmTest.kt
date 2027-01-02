@@ -16,14 +16,18 @@
 package com.monkopedia.hauler
 
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.asCoroutineDispatcher
 import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.plus
 import kotlinx.coroutines.test.runTest
 import kotlinx.coroutines.withContext
 import java.util.concurrent.ConcurrentLinkedQueue
+import java.util.concurrent.Executor
+import java.util.concurrent.RejectedExecutionException
 import kotlin.test.Test
 import kotlin.test.assertEquals
 
-/** JVM-only because it needs a multi-threaded dispatcher; on JS it could not fail. */
+/** JVM-only because these need a multi-threaded or an executor-backed dispatcher. */
 class AsyncHaulerOrderJvmTest {
     @Test
     fun asyncHauler_keepsOrder_onMultiThreadedDispatcher() =
@@ -42,5 +46,26 @@ class AsyncHaulerOrderJvmTest {
                 if (messages.toList() != expected) reorderedRuns++
             }
             assertEquals(0, reorderedRuns, "runs delivered out of order, of 20")
+        }
+
+    @Test
+    fun asyncHauler_rejectedTask_doesNotHoldBackLaterBoxes() =
+        runTest {
+            val messages = ConcurrentLinkedQueue<String>()
+            var rejecting = true
+            val executor =
+                Executor {
+                    if (rejecting) throw RejectedExecutionException()
+                    it.run()
+                }
+            withContext(Dispatchers.Default) {
+                coroutineScope {
+                    val async = Hauler { messages.add(it.message) }.asAsync(this + executor.asCoroutineDispatcher())
+                    async.info("rejected")
+                    rejecting = false
+                    async.info("accepted")
+                }
+            }
+            assertEquals(listOf("rejected", "accepted"), messages.toList())
         }
 }

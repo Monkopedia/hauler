@@ -19,6 +19,8 @@ import kotlinx.coroutines.CoroutineExceptionHandler
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.cancel
+import kotlinx.coroutines.cancelChildren
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.plus
@@ -179,5 +181,77 @@ class AsyncHaulerTest {
             testScheduler.runCurrent()
             assertEquals(listOf<String?>("boom"), failures)
             assertEquals(List(4) { "${it + 1}" }, messages)
+        }
+
+    /** Boxes whose coroutine was cancelled must not hold back later ones (#62). */
+    @Test
+    fun asyncHauler_cancelledDeliveries_goOutWithNextBox() =
+        runTest {
+            val messages = mutableListOf<String>()
+            val scope = backgroundScope + SupervisorJob()
+            val async = Hauler { messages.add(it.message) }.asAsync(scope)
+            async.info("before")
+            scope.coroutineContext.cancelChildren()
+            async.info("after")
+            testScheduler.runCurrent()
+            assertEquals(listOf("before", "after"), messages)
+        }
+
+    @Test
+    fun asyncHauler_cancelledMidBacklog_deliversRestWithNextBox() =
+        runTest {
+            val messages = mutableListOf<String>()
+            val hauler =
+                Hauler {
+                    if (it.message == "1") delay(100)
+                    messages.add(it.message)
+                }
+            val scope = backgroundScope + SupervisorJob()
+            val async = hauler.asAsync(scope)
+            repeat(3) { async.info("$it") }
+            testScheduler.runCurrent()
+            scope.coroutineContext.cancelChildren()
+            async.info("3")
+            testScheduler.runCurrent()
+            // "1" was already being emitted when it was cancelled.
+            assertEquals(listOf("0", "2", "3"), messages)
+        }
+
+    @Test
+    fun asyncHauler_failedEmitMidBacklog_stillDeliversRest() =
+        runTest {
+            val messages = mutableListOf<String>()
+            val failures = mutableListOf<String?>()
+            val hauler =
+                Hauler {
+                    check(it.message != "1") { "boom" }
+                    messages.add(it.message)
+                }
+            val handler = CoroutineExceptionHandler { _, error -> failures.add(error.message) }
+            val scope = backgroundScope + SupervisorJob() + handler
+            val async = hauler.asAsync(scope)
+            repeat(3) { async.info("$it") }
+            // Leaves only the coroutine launched for "3" to deliver all four.
+            scope.coroutineContext.cancelChildren()
+            async.info("3")
+            testScheduler.runCurrent()
+            assertEquals(listOf<String?>("boom"), failures)
+            assertEquals(listOf("0", "2", "3"), messages)
+        }
+
+    @Test
+    fun asyncHauler_stopsDelivering_whenScopeCancelled() =
+        runTest {
+            val messages = mutableListOf<String>()
+            val scope = backgroundScope + SupervisorJob()
+            val hauler =
+                Hauler {
+                    messages.add(it.message)
+                    if (it.message == "1") scope.cancel()
+                }
+            val async = hauler.asAsync(scope)
+            repeat(5) { async.info("$it") }
+            testScheduler.runCurrent()
+            assertEquals(listOf("0", "1"), messages)
         }
 }
