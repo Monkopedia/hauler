@@ -15,7 +15,13 @@
  */
 package com.monkopedia.hauler
 
+import kotlinx.coroutines.CoroutineExceptionHandler
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.plus
 import kotlinx.coroutines.test.runTest
 import kotlinx.coroutines.withTimeout
 import kotlin.test.Test
@@ -129,5 +135,49 @@ class AsyncHaulerTest {
             }
             assertTrue(collected[0].message.contains("oops"))
             assertTrue(collected[0].message.contains("boom"))
+        }
+
+    /** A later box must not overtake one whose downstream emit is suspended (#62). */
+    @Test
+    fun asyncHauler_keepsOrder_whenDownstreamSuspends() =
+        runTest {
+            val messages = mutableListOf<String>()
+            val hauler =
+                Hauler {
+                    if (it.message == "0") delay(100)
+                    messages.add(it.message)
+                }
+            // Also covers that the AsyncHauler does not keep the scope from completing.
+            coroutineScope {
+                val async = hauler.asAsync(this)
+                repeat(5) { async.emit(box(message = "$it")) }
+            }
+            assertEquals(List(5) { "$it" }, messages)
+        }
+
+    @Test
+    fun asyncHauler_deliversInline_onUnconfined() {
+        val messages = mutableListOf<String>()
+        val async = Hauler { messages.add(it.message) }.asAsync(CoroutineScope(Dispatchers.Unconfined))
+        repeat(5) { async.emit(box(message = "$it")) }
+        assertEquals(List(5) { "$it" }, messages)
+    }
+
+    @Test
+    fun asyncHauler_failedEmit_doesNotLoseLaterBoxes() =
+        runTest {
+            val messages = mutableListOf<String>()
+            val failures = mutableListOf<String?>()
+            val hauler =
+                Hauler {
+                    check(it.message != "0") { "boom" }
+                    messages.add(it.message)
+                }
+            val handler = CoroutineExceptionHandler { _, error -> failures.add(error.message) }
+            val async = hauler.asAsync(backgroundScope + SupervisorJob() + handler)
+            repeat(5) { async.emit(box(message = "$it")) }
+            testScheduler.runCurrent()
+            assertEquals(listOf<String?>("boom"), failures)
+            assertEquals(List(4) { "${it + 1}" }, messages)
         }
 }

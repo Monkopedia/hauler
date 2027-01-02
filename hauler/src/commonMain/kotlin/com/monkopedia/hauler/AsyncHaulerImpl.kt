@@ -16,15 +16,30 @@
 package com.monkopedia.hauler
 
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.channels.Channel
+import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 
+/**
+ * Launched coroutines can start in any order, so each one delivers the oldest pending [Box]
+ * rather than the one it was launched for. [delivering] is held across [Hauler.emit], so a
+ * later box cannot overtake one whose emit suspends (#62).
+ */
 internal class AsyncHaulerImpl(
     private val hauler: Hauler,
     private val scope: CoroutineScope,
 ) : AsyncHauler {
+    private val pending = Channel<Box>(Channel.UNLIMITED)
+    private val delivering = Mutex()
+
     override fun emit(box: Box) {
+        // Nothing launched in a cancelled scope runs, so pending would only grow.
+        if (!scope.isActive) return
+        pending.trySend(box)
         scope.launch {
-            hauler.emit(box)
+            delivering.withLock { hauler.emit(pending.receive()) }
         }
     }
 }

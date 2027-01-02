@@ -68,7 +68,12 @@ internal fun combine(
     return "${message}\n${throwable.stackTraceToString()}"
 }
 
-/** Wrap this [Hauler] for non-suspend usage, launching emissions in the given [scope]. */
+/**
+ * Wrap this [Hauler] for non-suspend usage, launching emissions in the given [scope].
+ *
+ * Boxes reach this [Hauler] one at a time, in the order [AsyncHauler.emit] was called, so an
+ * emission that suspends holds back the ones after it.
+ */
 fun Hauler.asAsync(scope: CoroutineScope): AsyncHauler = AsyncHaulerImpl(this, scope)
 
 suspend inline fun Hauler.error(
