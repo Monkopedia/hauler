@@ -15,9 +15,11 @@
  */
 package com.monkopedia.hauler
 
+import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.CoroutineExceptionHandler
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Runnable
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.cancelChildren
@@ -26,6 +28,7 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.plus
 import kotlinx.coroutines.test.runTest
 import kotlinx.coroutines.withTimeout
+import kotlin.coroutines.CoroutineContext
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertTrue
@@ -161,6 +164,25 @@ class AsyncHaulerTest {
     fun asyncHauler_deliversInline_onUnconfined() {
         val messages = mutableListOf<String>()
         val async = Hauler { messages.add(it.message) }.asAsync(CoroutineScope(Dispatchers.Unconfined))
+        repeat(5) { async.emit(box(message = "$it")) }
+        assertEquals(List(5) { "$it" }, messages)
+    }
+
+    /** Like `Dispatchers.Main.immediate`, where anything dispatched waits for the turn to end. */
+    @Test
+    fun asyncHauler_deliversInline_onImmediateDispatcher() {
+        val immediate =
+            object : CoroutineDispatcher() {
+                override fun isDispatchNeeded(context: CoroutineContext) = false
+
+                // The turn never ends here, so a dispatched block never runs.
+                override fun dispatch(
+                    context: CoroutineContext,
+                    block: Runnable,
+                ) = Unit
+            }
+        val messages = mutableListOf<String>()
+        val async = Hauler { messages.add(it.message) }.asAsync(CoroutineScope(immediate))
         repeat(5) { async.emit(box(message = "$it")) }
         assertEquals(List(5) { "$it" }, messages)
     }

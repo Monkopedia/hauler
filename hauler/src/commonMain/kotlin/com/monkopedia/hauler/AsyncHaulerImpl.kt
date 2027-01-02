@@ -21,7 +21,6 @@ import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
-import kotlinx.coroutines.yield
 
 /**
  * Launched coroutines can start in any order, or be cancelled before they start, so a [Box] is
@@ -49,7 +48,7 @@ internal class AsyncHaulerImpl(
     private fun launchDelivery() {
         scope.launch {
             delivering.withLock {
-                while (true) {
+                while (isActive) {
                     val box = pending.tryReceive().getOrNull() ?: break
                     try {
                         hauler.emit(box)
@@ -58,8 +57,6 @@ internal class AsyncHaulerImpl(
                         if (isActive) launchDelivery()
                         throw error
                     }
-                    // Stop if cancelled, and don't hog the dispatcher for a whole backlog.
-                    yield()
                 }
             }
         }
