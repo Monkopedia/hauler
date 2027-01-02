@@ -32,6 +32,10 @@ All notable changes to `hauler` are documented here. This project adheres to
   No signature change.
 - `DropBox.attach` / `forwardTo(DropBox, …)` on an already-cancelled scope no
   longer hangs waiting for a collector that never starts (#65).
+- `Hauler.asAsync(scope)` delivered boxes out of order on a multi-threaded
+  dispatcher, because each one was launched independently. Boxes now reach the
+  underlying `Hauler` one at a time, in the order they were logged, so an emit
+  that suspends holds back the ones after it (#62).
 
 ## 0.4.3
 
